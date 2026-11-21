@@ -270,10 +270,19 @@ def get_ydl_base_opts(for_url: Optional[str] = None) -> Dict[str, Any]:
         if not any(k in u_low for k in ["youtube.com", "youtu.be"]):
             is_youtube = False
 
+    # Auto-load cookies if provided (file path, secret file, or raw env var)
+    cpath = get_cookie_file_path()
+    if cpath:
+        opts["cookiefile"] = cpath
+        # When cookies are active, prioritize web/mweb so exported web cookies are utilized
+        player_clients = ["web", "mweb", "android", "ios"]
+    else:
+        player_clients = ["android", "ios", "mweb", "tv_embedded", "web"]
+
     if is_youtube:
         opts["extractor_args"] = {
             "youtube": {
-                "player_client": ["tv_samsung", "tv_embedded", "visionos", "android"]
+                "player_client": player_clients
             }
         }
         if NODE_PATH and Path(NODE_PATH).exists():
@@ -281,11 +290,6 @@ def get_ydl_base_opts(for_url: Optional[str] = None) -> Dict[str, Any]:
 
     if check_ffmpeg_installed():
         opts["ffmpeg_location"] = FFMPEG_EXE
-
-    # Auto-load cookies if provided (file path, secret file, or raw env var)
-    cpath = get_cookie_file_path()
-    if cpath:
-        opts["cookiefile"] = cpath
 
     return opts
 
@@ -371,6 +375,42 @@ async def index(request: Request):
     )
 
 
+def detect_platform(url: str) -> str:
+    """Detects content platform from link for tailored AI generation and extraction."""
+    u = url.lower()
+    if "youtube.com" in u or "youtu.be" in u:
+        return "YouTube"
+    elif "twitch.tv" in u:
+        return "Twitch"
+    elif "kick.com" in u:
+        return "Kick"
+    elif "instagram.com" in u:
+        return "Instagram"
+    elif "tiktok.com" in u:
+        return "TikTok"
+    elif "twitter.com" in u or "x.com" in u:
+        return "X (Twitter)"
+    elif "facebook.com" in u or "fb.watch" in u:
+        return "Facebook"
+    return "Web Stream"
+
+
+def fetch_youtube_oembed(url: str) -> Optional[Dict[str, Any]]:
+    """Official YouTube oEmbed public API to verify video validity without bot checks."""
+    try:
+        oembed_url = f"https://www.youtube.com/oembed?url={url}&format=json"
+        req = urllib.request.Request(oembed_url, headers={"User-Agent": "Mozilla/5.0"})
+        with urllib.request.urlopen(req, timeout=6) as resp:
+            if resp.status == 200:
+                return json.loads(resp.read().decode())
+    except urllib.error.HTTPError as he:
+        if he.code == 404:
+            return {"error_type": "not_found"}
+    except Exception:
+        pass
+    return None
+
+
 @app.post("/api/info")
 async def get_video_info(data: VideoInfoRequest):
     """Fetches video/stream metadata for YouTube, Twitch, Kick, and Social Media."""
@@ -378,6 +418,7 @@ async def get_video_info(data: VideoInfoRequest):
     if not url:
         raise HTTPException(status_code=400, detail="URL cannot be empty")
 
+    platform = detect_platform(url)
     ydl_opts = get_ydl_base_opts(for_url=url)
     ydl_opts["skip_download"] = True
     ydl_opts["extract_flat"] = False
@@ -406,13 +447,13 @@ async def get_video_info(data: VideoInfoRequest):
             info.get("channel") or 
             info.get("creator") or 
             info.get("uploader_id") or 
-            "Creator"
+            f"{platform} Creator"
         )
 
         return {
             "success": True,
             "id": info.get("id"),
-            "title": info.get("title", "Stream / Video"),
+            "title": info.get("title", f"{platform} Stream"),
             "uploader": uploader,
             "thumbnail": info.get("thumbnail"),
             "duration": duration_str,
@@ -421,12 +462,56 @@ async def get_video_info(data: VideoInfoRequest):
             "was_live": was_live,
             "view_count": info.get("view_count", 0),
             "description": (info.get("description") or "")[:250],
+            "platform": platform,
         }
 
     except Exception as e:
+        err_str = str(e)
+
+        # Smart fallback & exact diagnostics for YouTube
+        if platform == "YouTube":
+            oembed = fetch_youtube_oembed(url)
+            if oembed and oembed.get("error_type") == "not_found":
+                return JSONResponse(
+                    status_code=400,
+                    content={
+                        "success": False,
+                        "error": "⚠️ Yeh YouTube video exist nahi karta (Deleted ya Private video hai). Kripya koi dusra working video ya live stream link try karein!"
+                    }
+                )
+            elif oembed and "title" in oembed:
+                yt_m = re.search(r'(?:v=|\/live\/|\/shorts\/|youtu\.be\/|embed\/)([a-zA-Z0-9_-]{11})', url)
+                vid_id = yt_m.group(1) if yt_m else "youtube_video"
+                uploader = oembed.get("author_name", "YouTube Creator")
+                return {
+                    "success": True,
+                    "id": vid_id,
+                    "title": oembed.get("title", "YouTube Video"),
+                    "uploader": uploader,
+                    "thumbnail": oembed.get("thumbnail_url"),
+                    "duration": "YouTube Video",
+                    "duration_sec": 3600,
+                    "is_live": False,
+                    "was_live": False,
+                    "view_count": 0,
+                    "description": f"Channel: {uploader}",
+                    "platform": "YouTube",
+                    "warning": "Cloud bot-check active: Video details fetched via YouTube oEmbed API."
+                }
+
+        if "Sign in to confirm you're not a bot" in err_str:
+            err_msg = (
+                "⚠️ YouTube Cloud Bot-Check: YouTube ne cloud server ka datacenter IP restrict kiya hai.\n\n"
+                "👉 Solved: Apne Local PC server (http://localhost:8000) par chalayein jaha direct residential internet se YouTube 100% chalega!"
+            )
+        elif "This video is unavailable" in err_str:
+            err_msg = "⚠️ Yeh video unavailable ya private hai. Kripya koi dusra working video link daalein."
+        else:
+            err_msg = err_str
+
         return JSONResponse(
             status_code=400,
-            content={"success": False, "error": str(e)}
+            content={"success": False, "error": err_msg}
         )
 
 
@@ -594,13 +679,13 @@ async def get_progress(job_id: str):
 # AI GEMINI HOOK GENERATOR & ULTRA-FAST SMART SEGMENT CLIPPING
 # =====================================================================
 
-def generate_viral_hooks(video_title: str, num_hooks: int = 5, hook_style: str = "gaming") -> List[str]:
+def generate_viral_hooks(video_title: str, num_hooks: int = 5, hook_style: str = "gaming", uploader: str = "Creator", platform: str = "YouTube") -> List[str]:
     """Generates ultra-viral punchy hook phrases in 0.3s using rotating Groq API (fallback to Gemini or templates)."""
     # 1. Try Groq rotating keys
     groq_prompt = (
         f"Generate {num_hooks} ultra viral, punchy video hook phrases for a 9:16 vertical Short "
-        f"based on video title: '{video_title}'. Style: {hook_style}. "
-        f"Make each under 6 words, all uppercase, with 1 emoji. "
+        f"for platform '{platform}', creator '{uploader}', video title: '{video_title}'. Style: {hook_style}. "
+        f"Make each under 6 words, all uppercase, with 1 emoji tailored specifically to this creator and content. "
         f"Return ONLY a raw JSON array of strings, for example: [\"🔥 INSANE CLUTCH MOMENT!\", \"💀 BRO DID NOT SURVIVE THAT\"]"
     )
     keys_pool = list(GROQ_KEYS)
@@ -670,24 +755,27 @@ def generate_viral_hooks(video_title: str, num_hooks: int = 5, hook_style: str =
     return fallback_hooks[:num_hooks]
 
 
-def generate_gemini_hooks(video_title: str, num_hooks: int = 5, hook_style: str = "gaming") -> List[str]:
+def generate_gemini_hooks(video_title: str, num_hooks: int = 5, hook_style: str = "gaming", uploader: str = "Creator", platform: str = "YouTube") -> List[str]:
     """Compatibility alias for generate_viral_hooks."""
-    return generate_viral_hooks(video_title, num_hooks, hook_style)
+    return generate_viral_hooks(video_title, num_hooks, hook_style, uploader=uploader, platform=platform)
 
 
-def generate_groq_metadata(video_title: str, hook_text: str, uploader: str, clip_idx: int) -> Dict[str, Any]:
+def generate_groq_metadata(video_title: str, hook_text: str, uploader: str, clip_idx: int, platform: str = "YouTube") -> Dict[str, Any]:
     """Generates viral title, hashtags, SEO keywords and ready-to-copy description using rotating Groq API."""
+    clean_u = re.sub(r'[^a-zA-Z0-9]', '', uploader).lower() or 'creator'
     prompt = (
         f"You are a top viral social media growth expert for YouTube Shorts, Instagram Reels, and TikTok.\n"
+        f"Platform: '{platform}'\n"
         f"Video Title: '{video_title}'\n"
-        f"Channel/Creator: '{uploader}'\n"
+        f"Creator/Channel: '{uploader}'\n"
         f"Highlight Moment #{clip_idx}: '{hook_text}'\n\n"
-        f"Generate high-CTR, algorithm-optimized metadata for this vertical 9:16 Short.\n"
+        f"Analyze this creator ({uploader}) and content type (gaming, esports, music, podcast, vlog, etc.).\n"
+        f"Generate ultra-viral, high-CTR metadata tailored specifically to {uploader} and this video topic.\n"
         f"Return ONLY a valid JSON object matching this schema:\n"
         f"{{\n"
-        f'  "title": "A super punchy, high-CTR viral title (max 55 chars) with 1-2 emojis",\n'
-        f'  "hashtags": ["#shorts", "#viral", "#gaming", ...5 to 8 trending hashtags],\n'
-        f'  "keywords": ["keyword 1", "keyword 2", ...6 to 10 high-search-volume SEO keywords]\n'
+        f'  "title": "A super punchy, high-CTR viral title (max 55 chars) with 1-2 emojis tailored to {uploader}",\n'
+        f'  "hashtags": ["#shorts", "#{clean_u}", ...5 to 8 trending relevant hashtags],\n'
+        f'  "keywords": ["keyword 1", "keyword 2", ...6 to 10 high-search-volume SEO keywords including creator and topic]\n'
         f"}}\n"
         f"Return ONLY valid raw JSON. No explanations, no markdown."
     )
@@ -818,7 +906,7 @@ def _run_ai_shorts_pipeline(job_id: str, req: AIShortsRequest):
         AI_JOBS[job_id]["stage"] = "Gemini AI crafting viral hooks & badges..."
         AI_JOBS[job_id]["percent"] = 35
 
-        gemini_hooks = generate_gemini_hooks(video_title, num_hooks=len(candidate_starts), hook_style=req.hook_style)
+        gemini_hooks = generate_gemini_hooks(video_title, num_hooks=len(candidate_starts), hook_style=req.hook_style, uploader=uploader, platform=detect_platform(target_url))
 
         # Setup Overlay Configuration
         bold_font = get_bold_font_path()
@@ -973,7 +1061,7 @@ def _run_ai_shorts_pipeline(job_id: str, req: AIShortsRequest):
                     time_range = f"{start_m:02d}:{start_s:02d} - {end_m:02d}:{end_s:02d}"
 
                     # Generate AI Title, Viral Hashtags & SEO Keywords via Groq
-                    clip_meta = generate_groq_metadata(video_title, hook_text, uploader, clip_idx)
+                    clip_meta = generate_groq_metadata(video_title, hook_text, uploader, clip_idx, platform=detect_platform(target_url))
 
                     generated_clips.append({
                         "id": clip_idx,
