@@ -165,16 +165,127 @@ def get_ydl_base_opts(for_url: Optional[str] = None) -> Dict[str, Any]:
     if check_ffmpeg_installed():
         opts["ffmpeg_location"] = FFMPEG_EXE
 
-    # Auto-load cookies.txt if provided (local directory or Render /etc/secrets)
-    cookie_candidates = [
-        BASE_DIR / "cookies.txt",
-        BASE_DIR.parent / "cookies.txt",
+# Auto-load cookies from Render secret files, environment variables, or local files
+def get_cookie_file_path() -> Optional[str]:
+    """
+    Robustly resolves YouTube cookies from:
+    1. Render /etc/secrets/ files (*.txt, *.text)
+    2. Explicit environment variable paths (YTDLP_COOKIEFILE, COOKIE_FILE, etc.)
+    3. Environment variables containing raw cookie content (YOUTUBE_COOKIES, COOKIES, cookies.text, etc.)
+    4. Local workspace files (cookies.txt, cookies.text)
+    """
+    # 1. Check explicit file path in env vars
+    for env_key in ["YTDLP_COOKIEFILE", "COOKIE_FILE", "COOKIES_FILE", "COOKIES_PATH"]:
+        val = os.environ.get(env_key, "").strip()
+        if val and Path(val).exists() and Path(val).is_file() and Path(val).stat().st_size > 0:
+            return str(Path(val).resolve())
+
+    # 2. Check known secret and local file locations
+    known_paths = [
         Path("/etc/secrets/cookies.txt"),
+        Path("/etc/secrets/cookies.text"),
+        Path("/etc/secrets/youtube_cookies.txt"),
+        Path("/etc/secrets/youtube_cookies.text"),
+        BASE_DIR / "cookies.txt",
+        BASE_DIR / "cookies.text",
+        BASE_DIR.parent / "cookies.txt",
+        BASE_DIR.parent / "cookies.text",
+        Path("cookies.txt"),
+        Path("cookies.text"),
     ]
-    for cpath in cookie_candidates:
-        if cpath.exists():
-            opts["cookiefile"] = str(cpath)
+    for p in known_paths:
+        try:
+            if p.exists() and p.is_file() and p.stat().st_size > 10:
+                return str(p.resolve())
+        except Exception:
+            pass
+
+    # 3. Check /etc/secrets directory for any file containing 'cookie' or 'youtube'
+    secrets_dir = Path("/etc/secrets")
+    if secrets_dir.exists() and secrets_dir.is_dir():
+        try:
+            for sf in secrets_dir.iterdir():
+                if sf.is_file() and ("cookie" in sf.name.lower() or "youtube" in sf.name.lower()) and sf.stat().st_size > 10:
+                    return str(sf.resolve())
+        except Exception:
+            pass
+
+    # 4. Check environment variables containing raw cookie text
+    raw_env_keys = [
+        "YOUTUBE_COOKIES",
+        "COOKIES",
+        "COOKIES_TEXT",
+        "cookies.text",
+        "cookies.txt",
+        "YTDLP_COOKIES",
+        "COOKIE",
+        "COOKIE_CONTENT",
+    ]
+    found_content = ""
+    for k in raw_env_keys:
+        val = os.environ.get(k, "").strip()
+        if val and ("youtube.com" in val or "# Netscape" in val or "LOGIN_INFO" in val or "\t" in val):
+            found_content = val
             break
+
+    # If still not found, check all env vars for cookie content
+    if not found_content:
+        for k, v in os.environ.items():
+            if ("cookie" in k.lower() or "youtube" in k.lower() or k.endswith(".text") or k.endswith(".txt")) and ("youtube.com" in v or "# Netscape" in v or "LOGIN_INFO" in v):
+                found_content = v.strip()
+                break
+
+    if found_content:
+        # Write to disk so yt-dlp can read it
+        target_candidates = [
+            BASE_DIR / "cookies.txt",
+            DOWNLOADS_DIR / "cookies.txt",
+            Path("/tmp/cookies.txt"),
+        ]
+        for tf in target_candidates:
+            try:
+                tf.parent.mkdir(parents=True, exist_ok=True)
+                tf.write_text(found_content, encoding="utf-8")
+                return str(tf.resolve())
+            except Exception:
+                continue
+
+    return None
+
+
+def get_ydl_base_opts(for_url: Optional[str] = None) -> Dict[str, Any]:
+    """Base options for yt-dlp across YouTube and other platforms."""
+    opts: Dict[str, Any] = {
+        "quiet": True,
+        "no_warnings": True,
+        "remote_components": ["ejs:github"],
+        "retries": 10,
+        "fragment_retries": 10,
+        "socket_timeout": 30,
+    }
+
+    is_youtube = True
+    if for_url:
+        u_low = for_url.lower()
+        if not any(k in u_low for k in ["youtube.com", "youtu.be"]):
+            is_youtube = False
+
+    if is_youtube:
+        opts["extractor_args"] = {
+            "youtube": {
+                "player_client": ["tv_samsung", "tv_embedded", "visionos", "android"]
+            }
+        }
+        if NODE_PATH and Path(NODE_PATH).exists():
+            opts["js_runtimes"] = {"node": {"path": str(NODE_PATH)}}
+
+    if check_ffmpeg_installed():
+        opts["ffmpeg_location"] = FFMPEG_EXE
+
+    # Auto-load cookies if provided (file path, secret file, or raw env var)
+    cpath = get_cookie_file_path()
+    if cpath:
+        opts["cookiefile"] = cpath
 
     return opts
 
@@ -201,6 +312,53 @@ def get_bold_font_path() -> str:
         if Path(c).exists():
             return c.replace(":", r"\:")
     return "Sans:style=Bold"
+
+
+# Mount ChatGPT's ai_clipper studio under /studio if dependencies are installed
+try:
+    from ai_clipper.web_ui import app as studio_subapp
+    app.mount("/studio", studio_subapp)
+except Exception:
+    pass
+
+
+@app.get("/api/studio/health")
+async def studio_health():
+    """Health check endpoint used by Render and cloud monitors."""
+    cpath = get_cookie_file_path()
+    return {
+        "status": "healthy",
+        "service": "streamgrabber-ai",
+        "ffmpeg": check_ffmpeg_installed(),
+        "cookies_loaded": cpath is not None,
+        "cookie_file": Path(cpath).name if cpath else None,
+        "groq_keys_count": len(GROQ_KEYS),
+    }
+
+
+@app.get("/health")
+async def health():
+    return {"status": "ok", "service": "streamgrabber-ai"}
+
+
+@app.get("/api/cookie-status")
+async def cookie_status():
+    """Diagnostic endpoint to inspect if cookies are recognized on Render or local PC."""
+    cpath = get_cookie_file_path()
+    if cpath and Path(cpath).exists():
+        size = Path(cpath).stat().st_size
+        return {
+            "cookies_found": True,
+            "source": str(cpath),
+            "filename": Path(cpath).name,
+            "size_bytes": size,
+            "message": "Cookies successfully detected and active for yt-dlp!"
+        }
+    return {
+        "cookies_found": False,
+        "source": None,
+        "message": "No cookies file or environment variable found. Please check /etc/secrets/cookies.txt (or .text) or COOKIES environment variable."
+    }
 
 
 @app.get("/", response_class=HTMLResponse)

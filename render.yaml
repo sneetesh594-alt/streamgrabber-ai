@@ -4,7 +4,7 @@ services:
     runtime: python
     plan: free
     region: oregon
-    buildCommand: ffmpeg -version && ffprobe -version && python -m pip install -r requirements_web.txt
+    buildCommand: (ffmpeg -version || true) && (ffprobe -version || true) && python -m pip install -r requirements_web.txt
     startCommand: uvicorn stream_downloader.app:app --host 0.0.0.0 --port $PORT --workers 1
     healthCheckPath: /api/studio/health
     envVars:
