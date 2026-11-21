@@ -303,6 +303,15 @@ document.addEventListener('DOMContentLoaded', () => {
         job.clips.forEach(clip => {
             const card = document.createElement('div');
             card.className = 'short-card';
+
+            const tagsHtml = (clip.hashtags && clip.hashtags.length > 0)
+                ? `<div class="clip-tags-row">${clip.hashtags.map(t => `<span class="hashtag-pill">${t}</span>`).join('')}</div>`
+                : '';
+
+            const kwHtml = (clip.keywords && clip.keywords.length > 0)
+                ? `<div class="clip-keywords-box"><strong>SEO Tags:</strong> ${clip.keywords.slice(0, 6).join(', ')}</div>`
+                : '';
+
             card.innerHTML = `
                 <div class="short-video-wrapper">
                     <video controls preload="metadata" poster="${clip.thumb_url}" playsinline webkit-playsinline>
@@ -319,11 +328,43 @@ document.addEventListener('DOMContentLoaded', () => {
                         <span>Range: ${clip.time_range}</span>
                         <span>9:16 Vertical</span>
                     </div>
-                    <a href="${clip.download_url}" class="btn-short-download" download="${clip.filename}">
-                        ⬇ Download 9:16 MP4
-                    </a>
+                    ${tagsHtml}
+                    ${kwHtml}
+                    <div class="short-action-buttons">
+                        <button type="button" class="btn-copy-meta" title="Copy Title, Hashtags and SEO Keywords">
+                            📋 Copy Title & #Tags
+                        </button>
+                        <a href="${clip.download_url}" class="btn-short-download" download="${clip.filename}">
+                            ⬇ Download MP4
+                        </a>
+                    </div>
                 </div>
             `;
+
+            // Copy metadata button listener
+            const copyBtn = card.querySelector('.btn-copy-meta');
+            if (copyBtn) {
+                copyBtn.addEventListener('click', async () => {
+                    const textToCopy = clip.copy_text || `${clip.title}\n\n${(clip.hashtags || []).join(' ')}\n\nKeywords: ${(clip.keywords || []).join(', ')}`;
+                    try {
+                        await navigator.clipboard.writeText(textToCopy);
+                        copyBtn.textContent = '✅ Copied!';
+                        showToast('📋 Title, Hashtags & Keywords Copied!');
+                        setTimeout(() => { copyBtn.textContent = '📋 Copy Title & #Tags'; }, 2000);
+                    } catch (e) {
+                        const dummy = document.createElement('textarea');
+                        document.body.appendChild(dummy);
+                        dummy.value = textToCopy;
+                        dummy.select();
+                        document.execCommand('copy');
+                        document.body.removeChild(dummy);
+                        copyBtn.textContent = '✅ Copied!';
+                        showToast('📋 Title & Tags Copied!');
+                        setTimeout(() => { copyBtn.textContent = '📋 Copy Title & #Tags'; }, 2000);
+                    }
+                });
+            }
+
             shortsGrid.appendChild(card);
         });
 

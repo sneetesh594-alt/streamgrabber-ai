@@ -805,6 +805,72 @@ body {
     color: var(--text-muted);
 }
 
+.clip-tags-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin: 4px 0;
+}
+
+.hashtag-pill {
+    background: rgba(139, 92, 246, 0.2);
+    border: 1px solid rgba(139, 92, 246, 0.4);
+    color: #c4b5fd;
+    font-size: 0.72rem;
+    font-weight: 600;
+    padding: 3px 7px;
+    border-radius: 6px;
+    letter-spacing: 0.2px;
+}
+
+.clip-keywords-box {
+    background: rgba(15, 23, 42, 0.6);
+    border-left: 3px solid #38bdf8;
+    padding: 6px 9px;
+    border-radius: 4px;
+    font-size: 0.73rem;
+    color: var(--text-secondary);
+    line-height: 1.35;
+    word-break: break-word;
+}
+
+.clip-keywords-box strong {
+    color: #38bdf8;
+}
+
+.short-action-buttons {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    margin-top: auto;
+}
+
+.btn-copy-meta {
+    background: rgba(255, 255, 255, 0.08);
+    border: 1px solid rgba(255, 255, 255, 0.16);
+    color: #f1f5f9;
+    padding: 8px 12px;
+    border-radius: var(--radius-sm);
+    font-weight: 600;
+    font-size: 0.82rem;
+    cursor: pointer;
+    transition: all 0.2s ease;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+}
+
+.btn-copy-meta:hover {
+    background: rgba(255, 255, 255, 0.15);
+    border-color: rgba(255, 255, 255, 0.3);
+    transform: translateY(-1px);
+}
+
+.btn-copy-meta:active {
+    transform: scale(0.98);
+}
+
 .btn-short-download {
     background: var(--ai-gradient);
     color: #fff;
@@ -815,7 +881,6 @@ body {
     text-align: center;
     text-decoration: none;
     transition: all 0.2s;
-    margin-top: auto;
 }
 
 .btn-short-download:hover {

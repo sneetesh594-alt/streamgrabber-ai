@@ -2,7 +2,12 @@
 __pycache__/
 *.pyc
 *.pyo
+# Credentials & Secrets
 .env
+.env.*
+*.env
+*cookies*.txt
+cookies.txt
 
 # Temporary Downloads & Media
 downloads/
